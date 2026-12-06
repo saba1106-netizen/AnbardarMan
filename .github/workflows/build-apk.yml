@@ -14,21 +14,29 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Extract project ZIP
+      - name: Extract project
         run: |
-          unzip -o AnbardarMan_CloudBuild_Ready.zip -d extracted
-          cp -a extracted/. .
+          unzip -o AnbardarMan_AndroidStudio_Project-1-1.zip -d extracted
+          cp -a extracted/AnbardarManAndroid/. .
 
-      - name: Set up JDK
+      - name: Setup Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      - name: Build APK
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Install Android SDK
         run: |
-          chmod +x gradlew
-          ./gradlew assembleDebug
+          yes | sdkmanager --licenses
+          sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Build APK
+        run: gradle assembleDebug
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
