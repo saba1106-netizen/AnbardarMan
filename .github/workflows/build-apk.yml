@@ -19,7 +19,23 @@ jobs:
         run: |
           unzip -o AnbardarMan_AndroidStudio_Project-1-1.zip -d extracted
           cp -a extracted/AnbardarManAndroid/. .
-
+      - name: Fix Java compatibility
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("app/build.gradle.kts")
+          s = p.read_text()
+          s = s.replace("JavaVersion.VERSION_1_8", "JavaVersion.VERSION_17")
+          if "compileOptions" not in s:
+              s = s.replace("android {", """android {
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+          """, 1)
+          p.write_text(s)
+          PY
+          
       - name: Setup Java
         uses: actions/setup-java@v4
         with:
