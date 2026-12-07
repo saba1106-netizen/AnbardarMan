@@ -1,69 +1,70 @@
-
-name: Build Android APK
+name: Build AnbardarMan Version 3 APK
 
 on:
   workflow_dispatch:
   push:
-    branches:
-      - main
+    branches: [ "main" ]
 
 jobs:
   build:
     runs-on: ubuntu-latest
-
     steps:
-      - name: Checkout
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Extract project
+      - name: Check and extract Version 3 project
+        shell: bash
         run: |
-          unzip -o AnbardarMan_AndroidStudio_Project-1-1.zip -d extracted
-          cp -a extracted/AnbardarManAndroid/. .
-      - name: Fix Java compatibility
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-          p = Path("app/build.gradle.kts")
-          s = p.read_text()
-          s = s.replace("JavaVersion.VERSION_1_8", "JavaVersion.VERSION_17")
-          if "compileOptions" not in s:
-              s = s.replace("android {", """android {
-              compileOptions {
-                  sourceCompatibility = JavaVersion.VERSION_17
-                  targetCompatibility = JavaVersion.VERSION_17
-              }
-          """, 1)
-          p.write_text(s)
-          PY
-          
-      - name: Setup Java
+          set -euo pipefail
+          ZIP="AnbardarMan_Final_v3_CloudBuild.zip"
+          if [ ! -f "$ZIP" ]; then
+            echo "ERROR: $ZIP is missing from the repository root. Upload this exact file first."
+            exit 1
+          fi
+          mkdir -p /tmp/anbardarman-v3
+          unzip -q -o "$ZIP" -d /tmp/anbardarman-v3
+          test -f /tmp/anbardarman-v3/app/src/main/assets/index.html
+          test -f /tmp/anbardarman-v3/app/src/main/java/app/anbardarman/MainActivity.kt
+          test -f /tmp/anbardarman-v3/app/build.gradle.kts
+          grep -q 'versionCode = 3' /tmp/anbardarman-v3/app/build.gradle.kts
+          grep -q 'function handleNativeExcelRows' /tmp/anbardarman-v3/app/src/main/assets/index.html
+          grep -q 'function jalaliInputToGregorian' /tmp/anbardarman-v3/app/src/main/assets/index.html
+          grep -q 'function saveStoreSettings' /tmp/anbardarman-v3/app/src/main/assets/index.html
+          grep -q 'fun saveTextFile(' /tmp/anbardarman-v3/app/src/main/java/app/anbardarman/MainActivity.kt
+          grep -q 'function editSale' /tmp/anbardarman-v3/app/src/main/assets/index.html
+          grep -q 'function deleteSale' /tmp/anbardarman-v3/app/src/main/assets/index.html
+          grep -q 'fun printPage()' /tmp/anbardarman-v3/app/src/main/java/app/anbardarman/MainActivity.kt
+          rsync -a --exclude='.github/' /tmp/anbardarman-v3/ ./
+          echo "Verified source: Version 3"
+          grep 'versionCode' app/build.gradle.kts
+
+      - name: Set up Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      - name: Setup Android SDK
+      - name: Set up Android SDK
         uses: android-actions/setup-android@v4
-        with:
-          accept-android-sdk-licenses: true
 
-      - name: Accept SDK licenses
-        run: yes | sdkmanager --licenses
-
-      - name: Install SDK packages
+      - name: Accept Android SDK licenses and install packages
+        shell: bash
         run: |
+          yes | sdkmanager --licenses >/dev/null
           sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
 
-      - name: Setup Gradle
+      - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
 
-      - name: Build APK
-        run: gradle assembleDebug
+      - name: Build Version 3 APK
+        run: gradle --no-daemon clean assembleDebug
 
-      - name: Upload APK
+      - name: Upload Version 3 APK
         uses: actions/upload-artifact@v4
         with:
-          name: AnbardarMan-APK
-          path: app/build/outputs/apk/debug/*.apk
+          name: AnbardarMan-v3-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          
