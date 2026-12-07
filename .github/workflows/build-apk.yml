@@ -1,3 +1,4 @@
+
 name: Build AnbardarMan Version 3 APK
 
 on:
@@ -8,6 +9,7 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -16,16 +18,21 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+
           ZIP="AnbardarMan_Final_v3_CloudBuild.zip"
+
           if [ ! -f "$ZIP" ]; then
             echo "ERROR: $ZIP is missing from the repository root. Upload this exact file first."
             exit 1
           fi
+
           mkdir -p /tmp/anbardarman-v3
           unzip -q -o "$ZIP" -d /tmp/anbardarman-v3
+
           test -f /tmp/anbardarman-v3/app/src/main/assets/index.html
           test -f /tmp/anbardarman-v3/app/src/main/java/app/anbardarman/MainActivity.kt
           test -f /tmp/anbardarman-v3/app/build.gradle.kts
+
           grep -q 'versionCode = 3' /tmp/anbardarman-v3/app/build.gradle.kts
           grep -q 'function handleNativeExcelRows' /tmp/anbardarman-v3/app/src/main/assets/index.html
           grep -q 'function jalaliInputToGregorian' /tmp/anbardarman-v3/app/src/main/assets/index.html
@@ -34,7 +41,9 @@ jobs:
           grep -q 'function editSale' /tmp/anbardarman-v3/app/src/main/assets/index.html
           grep -q 'function deleteSale' /tmp/anbardarman-v3/app/src/main/assets/index.html
           grep -q 'fun printPage()' /tmp/anbardarman-v3/app/src/main/java/app/anbardarman/MainActivity.kt
+
           rsync -a --exclude='.github/' /tmp/anbardarman-v3/ ./
+
           echo "Verified source: Version 3"
           grep 'versionCode' app/build.gradle.kts
 
@@ -50,11 +59,20 @@ jobs:
       - name: Accept Android SDK licenses and install packages
         shell: bash
         run: |
-set +o pipefail
-yes | sdkmanager --licenses >/dev/null
-sdk_status=${PIPESTATUS[1]}
-set -o pipefail
-exit "$sdk_status"
+          set +e
+          set +o pipefail
+
+          yes | sdkmanager --licenses >/dev/null
+          sdk_status=${PIPESTATUS[1]}
+
+          set -o pipefail
+          set -e
+
+          if [ "$sdk_status" -ne 0 ]; then
+            echo "ERROR: Android SDK license acceptance failed."
+            exit "$sdk_status"
+          fi
+
           sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
 
       - name: Set up Gradle
