@@ -17,9 +17,12 @@ jobs:
 
     steps:
       - name: Checkout repository
-      
+        uses: actions/checkout@v4
+
       - name: Inspect Version 4 ZIP
+        shell: bash
         run: |
+          set -euo pipefail
           ZIP="AnbardarMan_v4_InitialCorrections.zip"
 
           if [ ! -f "$ZIP" ]; then
@@ -35,8 +38,6 @@ jobs:
           mkdir -p diagnostic
           unzip -o "$ZIP" -d diagnostic
           find diagnostic -maxdepth 6 -type f | sort
-
-        uses: actions/checkout@v4
 
       - name: Extract Version 4 project
         shell: bash
@@ -70,7 +71,7 @@ jobs:
 
           if [ -z "$PROJECT_DIR" ]; then
             echo "ERROR: Android project not found inside ZIP."
-            find "$RUNNER_TEMP/anbardarman-source" -maxdepth 5 -type f
+            find "$RUNNER_TEMP/anbardarman-source" -maxdepth 6 -type f
             exit 1
           fi
 
