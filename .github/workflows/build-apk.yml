@@ -1,5 +1,5 @@
 
-name: Build AnbardarMan Version 3 APK
+name: Build AnbardarMan Version ۴ APK
 
 on:
   workflow_dispatch:
