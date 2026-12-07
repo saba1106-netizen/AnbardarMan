@@ -17,6 +17,25 @@ jobs:
 
     steps:
       - name: Checkout repository
+      
+      - name: Inspect Version 4 ZIP
+        run: |
+          ZIP="AnbardarMan_v4_InitialCorrections.zip"
+
+          if [ ! -f "$ZIP" ]; then
+            echo "ZIP FILE NOT FOUND"
+            ls -lah
+            exit 1
+          fi
+
+          echo "========== ZIP FILE CONTENTS =========="
+          unzip -l "$ZIP"
+
+          echo "========== EXTRACTED FILE TREE =========="
+          mkdir -p diagnostic
+          unzip -o "$ZIP" -d diagnostic
+          find diagnostic -maxdepth 6 -type f | sort
+
         uses: actions/checkout@v4
 
       - name: Extract Version 4 project
