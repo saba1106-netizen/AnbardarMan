@@ -19,12 +19,22 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Find Android project
+      - name: Extract Version 4 project
         shell: bash
         run: |
           set -euo pipefail
 
-          echo "Searching for Android project..."
+          ZIP="AnbardarMan_v4_InitialCorrections.zip"
+
+          if [ ! -f "$ZIP" ]; then
+            echo "ERROR: Version 4 ZIP not found: $ZIP"
+            echo "ZIP files in repository:"
+            find . -maxdepth 2 -name "*.zip"
+            exit 1
+          fi
+
+          mkdir -p "$RUNNER_TEMP/anbardarman-source"
+          unzip -q "$ZIP" -d "$RUNNER_TEMP/anbardarman-source"
 
           PROJECT_DIR=""
 
@@ -32,28 +42,23 @@ jobs:
             candidate="${settings%/settings.gradle.kts}"
 
             if [ -f "$candidate/app/build.gradle.kts" ] && \
-               [ -f "$candidate/app/src/main/AndroidManifest.xml" ] && \
-               [ -f "$candidate/app/src/main/assets/index.html" ]; then
+               [ -f "$candidate/app/src/main/assets/index.html" ] && \
+               [ -f "$candidate/app/src/main/AndroidManifest.xml" ]; then
               PROJECT_DIR="$candidate"
               break
             fi
-          done < <(find . -type f -name "settings.gradle.kts" -not -path "*/.gradle/*")
+          done < <(find "$RUNNER_TEMP/anbardarman-source" -name settings.gradle.kts)
 
           if [ -z "$PROJECT_DIR" ]; then
-            echo "ERROR: Android project was not found."
-            echo "Found Gradle files:"
-            find . -type f \( -name "settings.gradle.kts" -o -name "build.gradle.kts" \)
+            echo "ERROR: Android project not found inside ZIP."
+            find "$RUNNER_TEMP/anbardarman-source" -maxdepth 5 -type f
             exit 1
           fi
 
-          PROJECT_DIR="$(realpath "$PROJECT_DIR")"
-
-          echo "Android project found:"
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          echo "Project successfully extracted:"
           echo "$PROJECT_DIR"
 
-          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
-
-          echo "Version information:"
           grep -nE 'versionCode|versionName' "$PROJECT_DIR/app/build.gradle.kts" || true
 
       - name: Set up Java 17
@@ -65,7 +70,7 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
 
-      - name: Install Android SDK packages
+      - name: Install Android SDK
         run: |
           sdkmanager --install \
             "platform-tools" \
@@ -77,21 +82,14 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Build APK
+      - name: Build Version 4 APK
         shell: bash
         run: |
           set -euo pipefail
           cd "$PROJECT_DIR"
           gradle --no-daemon clean assembleDebug
 
-      - name: Verify APK
-        shell: bash
-        run: |
-          set -euo pipefail
-          test -f "$PROJECT_DIR/app/build/outputs/apk/debug/app-debug.apk"
-          ls -lh "$PROJECT_DIR/app/build/outputs/apk/debug/app-debug.apk"
-
-      - name: Upload APK
+      - name: Upload Version 4 APK
         uses: actions/upload-artifact@v4
         with:
           name: AnbardarMan-v4-debug-apk
