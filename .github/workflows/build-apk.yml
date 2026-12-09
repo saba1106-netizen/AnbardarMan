@@ -23,7 +23,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          ZIP="AnbardarMan_v4_InitialCorrections.zip"
+          ZIP="AnbardarMan_v6.2.2_project.zip"
 
           if [ ! -f "$ZIP" ]; then
             echo "ZIP FILE NOT FOUND"
