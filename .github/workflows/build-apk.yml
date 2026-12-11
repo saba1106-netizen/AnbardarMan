@@ -1,22 +1,125 @@
+name: Build AnbardarMan From Latest ZIP
+
+on:
+  push:
+    paths:
+      - '**.zip'
+      - '.github/workflows/build-apk.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-latest
+
     steps:
-      - name: Build or retrieve APK
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Find latest ZIP
+        id: latest
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          ZIP=$(git log -1 --format=%ct --name-only --diff-filter=A -- '*.zip' | tail -n 1)
+
+          if [ -z "$ZIP" ] || [ ! -f "$ZIP" ]; then
+            ZIP=$(find . -type f -iname '*.zip' -printf '%T@ %p\n' \
+              | sort -nr | head -n 1 | cut -d' ' -f2-)
+          fi
+
+          if [ -z "$ZIP" ] || [ ! -f "$ZIP" ]; then
+            echo "::error::No ZIP file found in repository"
+            exit 1
+          fi
+
+          echo "Selected ZIP: $ZIP"
+          echo "zip=$ZIP" >> "$GITHUB_OUTPUT"
+
+      - name: Extract ZIP
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p extracted output
+          unzip -q "${{ steps.latest.outputs.zip }}" -d extracted
+          echo "Extracted files:"
+          find extracted -maxdepth 5 -type f | head -200
+
+      - name: Find APK or Android project
+        id: project
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          APK=$(find extracted -type f -iname '*.apk' | head -n 1 || true)
+
+          if [ -n "$APK" ]; then
+            echo "type=apk" >> "$GITHUB_OUTPUT"
+            echo "apk=$APK" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          SETTINGS=$(find extracted -type f \( \
+            -name settings.gradle -o \
+            -name settings.gradle.kts \
+            \) | head -n 1 || true)
+
+          if [ -z "$SETTINGS" ]; then
+            echo "::error::ZIP contains neither an APK nor an Android Gradle source project."
+            exit 1
+          fi
+
+          echo "type=source" >> "$GITHUB_OUTPUT"
+          echo "dir=$(dirname "$SETTINGS")" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Java
+        if: steps.project.outputs.type == 'source'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Build APK
+        if: steps.project.outputs.type == 'source'
         working-directory: ${{ steps.project.outputs.dir }}
         shell: bash
         run: |
           set -euo pipefail
-          gradle --no-daemon assembleDebug assembleRelease
-          mkdir -p "$GITHUB_WORKSPACE/output"
 
-          APK=$(find app/build/outputs/apk -type f -name '*.apk' | sort -V | tail -n 1)
+          if [ -f ./gradlew ]; then
+            chmod +x ./gradlew
+            ./gradlew --no-daemon assembleDebug
+          else
+            sudo apt-get update
+            sudo apt-get install -y gradle
+            gradle --no-daemon assembleDebug
+          fi
+
+          APK=$(find . -type f -path '*/build/outputs/apk/*' -name '*.apk' | head -n 1)
 
           if [ -z "$APK" ]; then
-            echo "::error::No APK was generated"
-            find . -name '*.apk' -print
+            echo "::error::Build finished but no APK was found."
             exit 1
           fi
 
           cp "$APK" "$GITHUB_WORKSPACE/output/AnbardarMan.apk"
-          ls -lh "$GITHUB_WORKSPACE/output/"
+
+      - name: Copy existing APK
+        if: steps.project.outputs.type == 'apk'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp "${{ steps.project.outputs.apk }}" output/AnbardarMan.apk
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AnbardarMan-APK
+          path: output/AnbardarMan.apk
+          if-no-files-found: error
+          retention-days: 30
