@@ -13,6 +13,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
 
     steps:
       - name: Checkout repository
@@ -20,20 +21,26 @@ jobs:
         with:
           fetch-depth: 0
 
+      # ----------------------------------------------------------------------
+      # 1) پیدا کردن جدیدترین ZIP بر اساس git history (نه mtime)
+      # ----------------------------------------------------------------------
       - name: Find latest ZIP
         id: latest
         shell: bash
         run: |
           set -euo pipefail
 
-          ZIP=$(git log -1 --format=%ct --name-only --diff-filter=A -- '*.zip' | tail -n 1)
+          # لیست همه فایل‌های zip که در تاریخچه add یا modify شدن،
+          # جدیدترین کامیت اول می‌آید، پس head -n 1 = آخرین zip
+          ZIP=$(git log --all --diff-filter=AM --name-only --pretty=format: -- '*.zip' \
+                | grep -v '^[[:space:]]*$' | head -n 1 || true)
 
-          if [ -z "$ZIP" ] || [ ! -f "$ZIP" ]; then
-            ZIP=$(find . -type f -iname '*.zip' -printf '%T@ %p\n' \
-              | sort -nr | head -n 1 | cut -d' ' -f2-)
+          # fallback: هر zip داخل working tree
+          if [ -z "${ZIP:-}" ] || [ ! -f "$ZIP" ]; then
+            ZIP=$(git ls-files '*.zip' | head -n 1 || true)
           fi
 
-          if [ -z "$ZIP" ] || [ ! -f "$ZIP" ]; then
+          if [ -z "${ZIP:-}" ] || [ ! -f "$ZIP" ]; then
             echo "::error::No ZIP file found in repository"
             exit 1
           fi
@@ -50,32 +57,37 @@ jobs:
           echo "Extracted files:"
           find extracted -maxdepth 5 -type f | head -200
 
-      - name: Find APK or Android project
+      # ----------------------------------------------------------------------
+      # 2) اول سورس رو چک کن، اگه نبود APK آماده
+      # ----------------------------------------------------------------------
+      - name: Detect project type
         id: project
         shell: bash
         run: |
           set -euo pipefail
-
-          APK=$(find extracted -type f -iname '*.apk' | head -n 1 || true)
-
-          if [ -n "$APK" ]; then
-            echo "type=apk" >> "$GITHUB_OUTPUT"
-            echo "apk=$APK" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
 
           SETTINGS=$(find extracted -type f \( \
             -name settings.gradle -o \
             -name settings.gradle.kts \
             \) | head -n 1 || true)
 
-          if [ -z "$SETTINGS" ]; then
-            echo "::error::ZIP contains neither an APK nor an Android Gradle source project."
-            exit 1
+          if [ -n "$SETTINGS" ]; then
+            echo "type=source" >> "$GITHUB_OUTPUT"
+            echo "dir=$(dirname "$SETTINGS")" >> "$GITHUB_OUTPUT"
+            echo "Detected: Android source at $(dirname "$SETTINGS")"
+            exit 0
           fi
 
-          echo "type=source" >> "$GITHUB_OUTPUT"
-          echo "dir=$(dirname "$SETTINGS")" >> "$GITHUB_OUTPUT"
+          APK=$(find extracted -type f -iname '*.apk' | head -n 1 || true)
+          if [ -n "$APK" ]; then
+            echo "type=apk" >> "$GITHUB_OUTPUT"
+            echo "apk=$APK" >> "$GITHUB_OUTPUT"
+            echo "Detected: prebuilt APK at $APK"
+            exit 0
+          fi
+
+          echo "::error::ZIP contains neither an Android source project nor an APK."
+          exit 1
 
       - name: Set up Java
         if: steps.project.outputs.type == 'source'
@@ -84,6 +96,14 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      # کش گریدل برای سرعت
+      - name: Set up Gradle cache
+        if: steps.project.outputs.type == 'source'
+        uses: gradle/actions/setup-gradle@v4
+
+      # ----------------------------------------------------------------------
+      # 3) build با wrapper (یا gradle 8.x اگه wrapper نبود)
+      # ----------------------------------------------------------------------
       - name: Build APK
         if: steps.project.outputs.type == 'source'
         working-directory: ${{ steps.project.outputs.dir }}
@@ -95,21 +115,28 @@ jobs:
             chmod +x ./gradlew
             ./gradlew --no-daemon assembleDebug
           else
-            sudo apt-get update
-            sudo apt-get install -y gradle
+            echo "No wrapper found → installing Gradle 8.7"
+            GRADLE_VERSION=8.7
+            curl -fsSL "https://services.gradle.org/distributions/gradle-${GRADLE_VERSION}-bin.zip" -o /tmp/gradle.zip
+            unzip -q /tmp/gradle.zip -d /opt
+            export PATH="/opt/gradle-${GRADLE_VERSION}/bin:$PATH"
             gradle --no-daemon assembleDebug
           fi
 
-          APK=$(find . -type f -path '*/build/outputs/apk/*' -name '*.apk' | head -n 1)
-
+          # اول دنبال APK دیباگ، اگه نبود هر APK دیگری
+          APK=$(find . -type f -path '*/build/outputs/apk/debug/*.apk' | head -n 1 || true)
+          if [ -z "$APK" ]; then
+            APK=$(find . -type f -path '*/build/outputs/apk/*' -name '*.apk' | head -n 1 || true)
+          fi
           if [ -z "$APK" ]; then
             echo "::error::Build finished but no APK was found."
             exit 1
           fi
 
+          echo "Built APK: $APK"
           cp "$APK" "$GITHUB_WORKSPACE/output/AnbardarMan.apk"
 
-      - name: Copy existing APK
+      - name: Copy prebuilt APK
         if: steps.project.outputs.type == 'apk'
         shell: bash
         run: |
@@ -119,7 +146,7 @@ jobs:
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: AnbardarMan-APK
+          name: AnbardarMan-APK-${{ github.sha }}
           path: output/AnbardarMan.apk
           if-no-files-found: error
           retention-days: 30
