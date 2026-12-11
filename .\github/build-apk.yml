@@ -1,0 +1,54 @@
+- name: Build APK
+  if: steps.project.outputs.type == 'source'
+  working-directory: ${{ steps.project.outputs.dir }}
+  shell: bash
+  run: |
+    set -euo pipefail
+
+    MIN_GRADLE="8.9"
+    WRAPPER_PROPS="gradle/wrapper/gradle-wrapper.properties"
+
+    if [ -f ./gradlew ]; then
+      chmod +x ./gradlew
+
+      # اگر wrapper نسخه‌ی قدیمی داره، bump کن به حداقل لازم
+      if [ -f "$WRAPPER_PROPS" ]; then
+        CURRENT=$(grep -oE 'gradle-[0-9]+\.[0-9]+(\.[0-9]+)?' "$WRAPPER_PROPS" \
+                  | head -n1 | sed 's/gradle-//' || true)
+        echo "Wrapper Gradle version: ${CURRENT:-unknown} (min required: $MIN_GRADLE)"
+
+        if [ -n "${CURRENT:-}" ]; then
+          # چک می‌کنیم MIN_GRADLE از CURRENT بزرگتره یا نه
+          if ! printf '%s\n%s\n' "$MIN_GRADLE" "$CURRENT" | sort -V -c 2>/dev/null; then
+            echo "Bumping wrapper → gradle-${MIN_GRADLE}"
+            sed -i -E \
+              "s|gradle-[0-9]+\.[0-9]+(\.[0-9]+)?-|gradle-${MIN_GRADLE}-|g" \
+              "$WRAPPER_PROPS"
+            grep '^distributionUrl' "$WRAPPER_PROPS" || true
+          fi
+        fi
+      fi
+
+      ./gradlew --no-daemon assembleDebug
+    else
+      echo "No wrapper found → installing Gradle ${MIN_GRADLE}"
+      GRADLE_VERSION="$MIN_GRADLE"
+      curl -fsSL "https://services.gradle.org/distributions/gradle-${GRADLE_VERSION}-bin.zip" \
+        -o /tmp/gradle.zip
+      unzip -q /tmp/gradle.zip -d /opt
+      export PATH="/opt/gradle-${GRADLE_VERSION}/bin:$PATH"
+      gradle --no-daemon assembleDebug
+    fi
+
+    # اول APK دیباگ، بعد fallback
+    APK=$(find . -type f -path '*/build/outputs/apk/debug/*.apk' | head -n 1 || true)
+    if [ -z "$APK" ]; then
+      APK=$(find . -type f -path '*/build/outputs/apk/*' -name '*.apk' | head -n 1 || true)
+    fi
+    if [ -z "$APK" ]; then
+      echo "::error::Build finished but no APK was found."
+      exit 1
+    fi
+
+    echo "Built APK: $APK"
+    cp "$APK" "$GITHUB_WORKSPACE/output/AnbardarMan.apk"
