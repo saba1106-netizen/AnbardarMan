@@ -1,4 +1,3 @@
-
 name: Build AnbardarMan From Latest ZIP
 
 on:
@@ -14,7 +13,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 40
 
     steps:
       - name: Checkout repository
@@ -22,185 +21,96 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Find latest ZIP
+      - name: Find latest uploaded ZIP
         id: latest
         shell: bash
         run: |
           set -euo pipefail
 
-          ZIP=$(python3 - <<'PY'
-          import os
-          import subprocess
-
-          log = subprocess.check_output(
-              ["git", "log", "--all", "--diff-filter=AM",
-               "--format=COMMIT:%ct", "--name-only", "--", "*.zip"],
-              text=True
-          )
-
-          current_time = 0
-          candidates = []
-
-          for line in log.splitlines():
-              if line.startswith("COMMIT:"):
-                  current_time = int(line.split(":")[1])
-              elif line.lower().endswith(".zip") and os.path.isfile(line):
-                  candidates.append((current_time, line))
-
-          if candidates:
-              print(max(candidates)[1])
-          else:
-              files = []
-              for root, dirs, names in os.walk("."):
-                  dirs[:] = [d for d in dirs if d != ".git"]
-                  for name in names:
-                      if name.lower().endswith(".zip"):
-                          path = os.path.join(root, name)
-                          files.append((os.path.getmtime(path), path))
-              if files:
-                  print(max(files)[1])
-          PY
-          )
+          ZIP=$(git log -1 --format= --name-only --diff-filter=AM -- '*.zip' \
+            | sed '/^$/d' | head -n 1)
 
           if [ -z "$ZIP" ] || [ ! -f "$ZIP" ]; then
-            echo "::error::No ZIP file found"
+            echo "::error::No uploaded ZIP found"
             exit 1
           fi
 
           echo "Selected ZIP: $ZIP"
           echo "zip=$ZIP" >> "$GITHUB_OUTPUT"
 
-      - name: Extract ZIP
+      - name: Extract source project
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p extracted output
-          unzip -q "${{ steps.latest.outputs.zip }}" -d extracted
-          echo "ZIP extracted successfully"
-          find extracted -maxdepth 5 -type f | head -200
+          mkdir -p source
+          unzip -q "${{ steps.latest.outputs.zip }}" -d source
 
-      - name: Detect project type
-        id: project
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          SETTINGS=$(find extracted -type f \( \
+          SETTINGS=$(find source -type f \( \
+            -name settings.gradle.kts -o \
             -name settings.gradle \
-            -o -name settings.gradle.kts \
-            \) | awk '{print length($0), $0}' | sort -n | head -n 1 | cut -d' ' -f2- || true)
+          \) | head -n 1)
 
-          if [ -n "$SETTINGS" ]; then
-            PROJECT_DIR=$(dirname "$SETTINGS")
-            echo "type=source" >> "$GITHUB_OUTPUT"
-            echo "dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
-            echo "Android source detected: $PROJECT_DIR"
-            exit 0
+          if [ -z "$SETTINGS" ]; then
+            echo "::error::Android Gradle project not found in ZIP"
+            exit 1
           fi
 
-          APK=$(find extracted -type f -iname '*.apk' | head -n 1 || true)
+          PROJECT_DIR=$(dirname "$SETTINGS")
+          echo "Project directory: $PROJECT_DIR"
+          echo "dir=$PROJECT_DIR" >> "$GITHUB_ENV"
 
-          if [ -n "$APK" ]; then
-            echo "type=apk" >> "$GITHUB_OUTPUT"
-            echo "apk=$APK" >> "$GITHUB_OUTPUT"
-            echo "Prebuilt APK detected: $APK"
-            exit 0
-          fi
+          test -f "$PROJECT_DIR/app/src/main/assets/index.html"
 
-          echo "::error::No Android project or APK found in ZIP"
-          exit 1
+          echo "Theme verification:"
+          grep -n 'id="theme"' "$PROJECT_DIR/app/src/main/assets/index.html"
 
       - name: Set up Java
-        if: steps.project.outputs.type == 'source'
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Gradle cache
-        if: steps.project.outputs.type == 'source'
-        uses: gradle/actions/setup-gradle@v4
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
 
-      - name: Build APK
-        if: steps.project.outputs.type == 'source'
-        working-directory: ${{ steps.project.outputs.dir }}
+      - name: Install Android SDK packages
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager --install \
+            "platform-tools" \
+            "platforms;android-35" \
+            "build-tools;35.0.0"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Build APK from ZIP source
+        working-directory: ${{ env.dir }}
         shell: bash
         run: |
           set -euo pipefail
 
-          GRADLE_VERSION="8.9"
-          WRAPPER="gradle/wrapper/gradle-wrapper.properties"
+          gradle --no-daemon clean assembleDebug
 
-          if [ -f "$WRAPPER" ]; then
-            DETECTED=$(grep -oE 'gradle-[0-9]+(\.[0-9]+){1,2}' "$WRAPPER" \
-              | head -n 1 | sed 's/gradle-//' || true)
-
-            if [ -n "$DETECTED" ]; then
-              GRADLE_VERSION="$DETECTED"
-            fi
-          fi
-
-          echo "Gradle version: $GRADLE_VERSION"
-
-          if [ -f ./gradlew ]; then
-            chmod +x ./gradlew
-            ./gradlew --no-daemon assembleDebug
-          else
-            echo "Gradle wrapper missing. Installing Gradle $GRADLE_VERSION"
-
-            curl -fsSL \
-              "https://services.gradle.org/distributions/gradle-${GRADLE_VERSION}-bin.zip" \
-              -o /tmp/gradle.zip
-
-            unzip -q /tmp/gradle.zip -d /opt
-
-            export PATH="/opt/gradle-${GRADLE_VERSION}/bin:$PATH"
-
-            gradle --no-daemon assembleDebug
-          fi
-
-          APK=$(find . -type f \
-            -path '*/build/outputs/apk/debug/*.apk' \
-            | head -n 1 || true)
-
-          if [ -z "$APK" ]; then
-            APK=$(find . -type f \
-              -path '*/build/outputs/apk/*' \
-              -name '*.apk' | head -n 1 || true)
-          fi
+          APK=$(find app/build/outputs/apk/debug \
+            -type f -name '*.apk' | head -n 1)
 
           if [ -z "$APK" ]; then
             echo "::error::APK was not generated"
             exit 1
           fi
 
-          echo "APK found: $APK"
+          mkdir -p "$GITHUB_WORKSPACE/output"
           cp "$APK" "$GITHUB_WORKSPACE/output/AnbardarMan.apk"
 
-      - name: Copy prebuilt APK
-        if: steps.project.outputs.type == 'apk'
-        shell: bash
-        run: |
-          set -euo pipefail
-          cp "${{ steps.project.outputs.apk }}" output/AnbardarMan.apk
+          ls -lh "$GITHUB_WORKSPACE/output/AnbardarMan.apk"
 
-      - name: Verify APK
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          if [ ! -s output/AnbardarMan.apk ]; then
-            echo "::error::APK missing or empty"
-            exit 1
-          fi
-
-          echo "APK successfully prepared"
-          ls -lh output/AnbardarMan.apk
-
-      - name: Upload APK artifact
+      - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: AnbardarMan-APK
+          name: AnbardarMan-Updated-APK
           path: output/AnbardarMan.apk
           if-no-files-found: error
           retention-days: 30
