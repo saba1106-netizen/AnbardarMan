@@ -1,11 +1,15 @@
 
-name: Build AnbardarMan Version ۶.۲.۲ APK
+name: Build APK From Latest ZIP
 
 on:
-  workflow_dispatch:
   push:
     branches:
       - main
+      - master
+    paths:
+      - '*.zip'
+      - '.github/workflows/build-apk.yml'
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -13,106 +17,88 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
 
     steps:
-      - name: Checkout repository
+      - name: Download repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
-      - name: Inspect Version 4 ZIP
-        shell: bash
-        run: |
-          set -euo pipefail
-          ZIP="AnbardarMan_v6.2.2_project.zip"
-
-          if [ ! -f "$ZIP" ]; then
-            echo "ZIP FILE NOT FOUND"
-            ls -lah
-            exit 1
-          fi
-
-          echo "========== ZIP FILE CONTENTS =========="
-          unzip -l "$ZIP"
-
-          echo "========== EXTRACTED FILE TREE =========="
-          mkdir -p diagnostic
-          unzip -o "$ZIP" -d diagnostic
-          find diagnostic -maxdepth 6 -type f | sort
-
-      - name: Extract Version 4 project
+      - name: Find latest uploaded ZIP
+        id: locate
         shell: bash
         run: |
           set -euo pipefail
 
-          ZIP="AnbardarMan_v6.2.2_project.zip"
+          ZIP=$(git log -1 --diff-filter=A \
+            --name-only --format="" -- '*.zip' | head -n 1)
 
-          if [ ! -f "$ZIP" ]; then
-            echo "ERROR: Version 4 ZIP not found: $ZIP"
-            echo "ZIP files in repository:"
-            find . -maxdepth 2 -name "*.zip"
+          if [ -z "$ZIP" ]; then
+            echo "No ZIP file found."
             exit 1
           fi
 
-          mkdir -p "$RUNNER_TEMP/anbardarman-source"
-          unzip -q "$ZIP" -d "$RUNNER_TEMP/anbardarman-source"
+          echo "Selected ZIP: $ZIP"
+          echo "zip=$ZIP" >> "$GITHUB_OUTPUT"
 
-          PROJECT_DIR=""
+          rm -rf _build
+          mkdir _build
+          unzip -q "$ZIP" -d _build
 
-          while IFS= read -r settings; do
-            candidate="${settings%/settings.gradle.kts}"
+      - name: Find Android project
+        id: project
+        run: |
+          set -euo pipefail
 
-            if [ -f "$candidate/app/build.gradle.kts" ] && \
-               [ -f "$candidate/app/src/main/assets/index.html" ] && \
-               [ -f "$candidate/app/src/main/AndroidManifest.xml" ]; then
-              PROJECT_DIR="$candidate"
-              break
-            fi
-          done < <(find "$RUNNER_TEMP/anbardarman-source" -name settings.gradle.kts)
+          GRADLE=$(find _build -name settings.gradle.kts \
+            -o -name settings.gradle | head -n 1)
 
-          if [ -z "$PROJECT_DIR" ]; then
-            echo "ERROR: Android project not found inside ZIP."
-            find "$RUNNER_TEMP/anbardarman-source" -maxdepth 6 -type f
+          if [ -z "$GRADLE" ]; then
+            echo "Android Gradle project not found."
             exit 1
           fi
 
-          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
-          echo "Project successfully extracted:"
-          echo "$PROJECT_DIR"
+          DIR=$(dirname "$GRADLE")
+          echo "dir=$DIR" >> "$GITHUB_OUTPUT"
 
-          grep -nE 'versionCode|versionName' "$PROJECT_DIR/app/build.gradle.kts" || true
-
-      - name: Set up Java 17
-        uses: actions/setup-java@v4
+      - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v4
+      - uses: android-actions/setup-android@v4
 
       - name: Install Android SDK
         run: |
-          sdkmanager --install \
-            "platform-tools" \
-            "platforms;android-35" \
-            "build-tools;35.0.0"
+          yes | sdkmanager --licenses || true
+          sdkmanager "platforms;android-35" \
+            "build-tools;35.0.0" "platform-tools"
 
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
 
-      - name: Build Version 4 APK
-        shell: bash
+      - name: Build APK
+        working-directory: ${{ steps.project.outputs.dir }}
+        run: gradle assembleDebug --no-daemon
+
+      - name: Prepare APK
         run: |
           set -euo pipefail
-          cd "$PROJECT_DIR"
-          gradle --no-daemon clean assembleDebug
 
-      - name: Upload Version 4 APK
+          APK="${{ steps.project.outputs.dir }}/app/build/outputs/apk/debug/app-debug.apk"
+
+          test -f "$APK"
+
+          mkdir -p output
+          cp "$APK" output/Latest-APK.apk
+
+          sha256sum output/Latest-APK.apk
+
+      - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: AnbardarMan_v6.2.2_project-debug-apk
-          path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/app-debug.apk
+          name: Latest-APK
+          path: output/Latest-APK.apk
           if-no-files-found: error
           retention-days: 30
