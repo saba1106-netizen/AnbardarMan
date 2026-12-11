@@ -1,54 +1,107 @@
-- name: Build APK
-  if: steps.project.outputs.type == 'source'
-  working-directory: ${{ steps.project.outputs.dir }}
-  shell: bash
-  run: |
-    set -euo pipefail
+name: Build AnbardarMan APK
 
-    MIN_GRADLE="8.9"
-    WRAPPER_PROPS="gradle/wrapper/gradle-wrapper.properties"
+on:
+  push:
+    branches: [ main, master ]
+    paths:
+      - 'AnbardarMan_v*.zip'
+      - '.github/workflows/build-apk.yml'
+  workflow_dispatch:
 
-    if [ -f ./gradlew ]; then
-      chmod +x ./gradlew
+permissions:
+  contents: read
 
-      # اگر wrapper نسخه‌ی قدیمی داره، bump کن به حداقل لازم
-      if [ -f "$WRAPPER_PROPS" ]; then
-        CURRENT=$(grep -oE 'gradle-[0-9]+\.[0-9]+(\.[0-9]+)?' "$WRAPPER_PROPS" \
-                  | head -n1 | sed 's/gradle-//' || true)
-        echo "Wrapper Gradle version: ${CURRENT:-unknown} (min required: $MIN_GRADLE)"
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
 
-        if [ -n "${CURRENT:-}" ]; then
-          # چک می‌کنیم MIN_GRADLE از CURRENT بزرگتره یا نه
-          if ! printf '%s\n%s\n' "$MIN_GRADLE" "$CURRENT" | sort -V -c 2>/dev/null; then
-            echo "Bumping wrapper → gradle-${MIN_GRADLE}"
-            sed -i -E \
-              "s|gradle-[0-9]+\.[0-9]+(\.[0-9]+)?-|gradle-${MIN_GRADLE}-|g" \
-              "$WRAPPER_PROPS"
-            grep '^distributionUrl' "$WRAPPER_PROPS" || true
-          fi
-        fi
-      fi
+      - name: Pick the newest AnbardarMan_v*.zip and extract it
+        id: locate
+        run: |
+          set -e
+          echo "=== files in repository root ==="; ls -la
+          ZIP="$(ls AnbardarMan_v*.zip 2>/dev/null | sort -V | tail -n 1 || true)"
+          [ -n "$ZIP" ] || { echo "ERROR: no AnbardarMan_v<version>.zip in the repository root" >&2; exit 1; }
+          echo "Building from: $ZIP"; sha256sum "$ZIP"
+          rm -rf _build && mkdir _build
+          unzip -q -o "$ZIP" -d _build
 
-      ./gradlew --no-daemon assembleDebug
-    else
-      echo "No wrapper found → installing Gradle ${MIN_GRADLE}"
-      GRADLE_VERSION="$MIN_GRADLE"
-      curl -fsSL "https://services.gradle.org/distributions/gradle-${GRADLE_VERSION}-bin.zip" \
-        -o /tmp/gradle.zip
-      unzip -q /tmp/gradle.zip -d /opt
-      export PATH="/opt/gradle-${GRADLE_VERSION}/bin:$PATH"
-      gradle --no-daemon assembleDebug
-    fi
+          SETTINGS="$(find _build \( -name settings.gradle.kts -o -name settings.gradle \) | head -n 1)"
+          [ -n "$SETTINGS" ] || { echo "ERROR: no settings.gradle(.kts) inside $ZIP" >&2; exit 1; }
+          DIR="$(dirname "$SETTINGS")"
 
-    # اول APK دیباگ، بعد fallback
-    APK=$(find . -type f -path '*/build/outputs/apk/debug/*.apk' | head -n 1 || true)
-    if [ -z "$APK" ]; then
-      APK=$(find . -type f -path '*/build/outputs/apk/*' -name '*.apk' | head -n 1 || true)
-    fi
-    if [ -z "$APK" ]; then
-      echo "::error::Build finished but no APK was found."
-      exit 1
-    fi
+          APP_GRADLE="$DIR/app/build.gradle.kts"
+          [ -f "$APP_GRADLE" ] || APP_GRADLE="$DIR/app/build.gradle"
 
-    echo "Built APK: $APK"
-    cp "$APK" "$GITHUB_WORKSPACE/output/AnbardarMan.apk"
+          VN="$(grep -oE 'versionName[[:space:]]*[= ]+["'\''][^"'\'']+["'\'']' "$APP_GRADLE" \
+                | head -n1 | sed -E 's/.*["'\'']([^"'\'']+)["'\'']$/\1/' || true)"
+          VC="$(grep -oE 'versionCode[[:space:]]*[= ]+[0-9]+' "$APP_GRADLE" \
+                | head -n1 | grep -oE '[0-9]+$' || true)"
+          COMPILE_SDK="$(grep -oE 'compileSdk[[:space:]]*[= ]+[0-9]+' "$APP_GRADLE" \
+                         | head -n1 | grep -oE '[0-9]+$' || echo 35)"
+
+          echo "Project: $DIR"
+          echo "  versionName=$VN  versionCode=$VC  compileSdk=$COMPILE_SDK"
+          [ -n "$VN" ] || { echo "ERROR: could not parse versionName from $APP_GRADLE" >&2; exit 1; }
+          [ -n "$VC" ] || { echo "ERROR: could not parse versionCode from $APP_GRADLE" >&2; exit 1; }
+
+          {
+            echo "dir=$DIR"
+            echo "vn=$VN"
+            echo "vc=$VC"
+            echo "compile_sdk=$COMPILE_SDK"
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Prepare Android SDK
+        run: |
+          set -e
+          export ANDROID_HOME="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          SDKM="$(ls "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager | sort -V | tail -n 1)"
+          yes | "$SDKM" --licenses > /dev/null || true
+          "$SDKM" "platforms;android-${{ steps.locate.outputs.compile_sdk }}" \
+                  "build-tools;35.0.0" \
+                  "platform-tools"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Build debug APK
+        working-directory: ${{ steps.locate.outputs.dir }}
+        run: gradle assembleDebug --stacktrace --no-daemon
+
+      - name: Verify the APK matches the source version
+        working-directory: ${{ steps.locate.outputs.dir }}
+        run: |
+          set -e
+          APK=app/build/outputs/apk/debug/app-debug.apk
+          test -f "$APK"
+          BT="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)"
+          "$BT/aapt2" dump badging "$APK" > badging.txt
+          head -n 3 badging.txt
+
+          PKG="$(grep -oE "^package: name='[^']+'" badging.txt | head -n1 | sed -E "s/^package: name='//;s/'$//")"
+          echo "Package: $PKG"
+          [ -n "$PKG" ] || { echo "ERROR: could not read package name from APK" >&2; exit 1; }
+
+          grep -q "versionCode='${{ steps.locate.outputs.vc }}'"  badging.txt
+          grep -q "versionName='${{ steps.locate.outputs.vn }}'"  badging.txt
+          grep -q "application-icon" badging.txt
+
+          cp "$APK" "AnbardarMan-v${{ steps.locate.outputs.vn }}.apk"
+          sha256sum "AnbardarMan-v${{ steps.locate.outputs.vn }}.apk"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AnbardarMan-v${{ steps.locate.outputs.vn }}-APK
+          path: ${{ steps.locate.outputs.dir }}/AnbardarMan-v${{ steps.locate.outputs.vn }}.apk
+          if-no-files-found: error
+          retention-days: 30
