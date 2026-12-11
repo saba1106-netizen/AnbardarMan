@@ -1,17 +1,16 @@
-
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
       - name: Build or retrieve APK
         working-directory: ${{ steps.project.outputs.dir }}
         shell: bash
         run: |
           set -euo pipefail
-
           gradle --no-daemon assembleDebug assembleRelease
-
           mkdir -p "$GITHUB_WORKSPACE/output"
 
-          APK=$(find app/build/outputs/apk \
-            -type f -name '*.apk' \
-            | sort -V | tail -n 1)
+          APK=$(find app/build/outputs/apk -type f -name '*.apk' | sort -V | tail -n 1)
 
           if [ -z "$APK" ]; then
             echo "::error::No APK was generated"
@@ -20,5 +19,4 @@
           fi
 
           cp "$APK" "$GITHUB_WORKSPACE/output/AnbardarMan.apk"
-
           ls -lh "$GITHUB_WORKSPACE/output/"
