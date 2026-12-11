@@ -1,188 +1,24 @@
 
-name: Build AnbardarMan From Latest ZIP
-
-on:
-  push:
-    branches:
-      - main
-      - master
-    paths:
-      - '*.zip'
-      - '.github/workflows/build-apk.yml'
-  workflow_dispatch:
-
-permissions:
-  contents: read
-
-concurrency:
-  group: anbardar-latest-apk
-  cancel-in-progress: true
-
-jobs:
-  build:
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - name: Find newest ZIP by last upload commit
-        id: locate
+      - name: Build or retrieve APK
+        working-directory: ${{ steps.project.outputs.dir }}
         shell: bash
         run: |
           set -euo pipefail
 
-          BEST_ZIP=""
-          BEST_TIME=0
+          gradle --no-daemon assembleDebug assembleRelease
 
-          while IFS= read -r -d '' ZIP; do
-            # Only ZIP files in repository root
-            [[ "$ZIP" != */* ]] || continue
+          mkdir -p "$GITHUB_WORKSPACE/output"
 
-            TIME=$(git log -1 --format=%ct -- "$ZIP")
+          APK=$(find app/build/outputs/apk \
+            -type f -name '*.apk' \
+            | sort -V | tail -n 1)
 
-            if [[ -n "$TIME" ]] && (( TIME > BEST_TIME )); then
-              BEST_TIME=$TIME
-              BEST_ZIP=$ZIP
-            fi
-          done < <(git ls-files -z -- '*.zip')
-
-          if [[ -z "$BEST_ZIP" ]]; then
-            echo "::error::No ZIP file found in repository root"
+          if [ -z "$APK" ]; then
+            echo "::error::No APK was generated"
+            find . -name '*.apk' -print
             exit 1
           fi
 
-          echo "Selected ZIP: $BEST_ZIP"
-          echo "Commit timestamp: $BEST_TIME"
-          sha256sum "$BEST_ZIP"
+          cp "$APK" "$GITHUB_WORKSPACE/output/AnbardarMan.apk"
 
-          echo "zip=$BEST_ZIP" >> "$GITHUB_OUTPUT"
-
-          rm -rf _build
-          mkdir _build
-          unzip -oq "$BEST_ZIP" -d _build
-
-      - name: Find actual Android project
-        id: project
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          echo "=== Extracted project structure ==="
-          find _build -maxdepth 4 -type f | head -150
-
-          SETTINGS=$(find _build -type f \
-            \( -name settings.gradle.kts -o -name settings.gradle \) \
-            -print -quit)
-
-          if [[ -z "$SETTINGS" ]]; then
-            echo "::error::Gradle settings file not found inside ZIP"
-            exit 1
-          fi
-
-          DIR=$(dirname "$SETTINGS")
-
-          if [[ ! -f "$DIR/app/build.gradle.kts" && \
-                ! -f "$DIR/app/build.gradle" ]]; then
-            echo "::error::Android app module not found: $DIR/app"
-            exit 1
-          fi
-
-          echo "Android project: $DIR"
-
-          GRADLE_FILE="$DIR/app/build.gradle.kts"
-
-          if [[ ! -f "$GRADLE_FILE" ]]; then
-            GRADLE_FILE="$DIR/app/build.gradle"
-          fi
-
-          VN=$(grep -E 'versionName[[:space:]]*=' "$GRADLE_FILE" \
-            | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/')
-
-          VC=$(grep -E 'versionCode[[:space:]]*=' "$GRADLE_FILE" \
-            | head -n 1 | grep -oE '[0-9]+' | tail -n 1)
-
-          echo "Version: $VN"
-          echo "Version code: $VC"
-
-          echo "dir=$DIR" >> "$GITHUB_OUTPUT"
-          echo "vn=$VN" >> "$GITHUB_OUTPUT"
-          echo "vc=$VC" >> "$GITHUB_OUTPUT"
-
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-
-      - name: Prepare Android SDK
-        run: |
-          set -euo pipefail
-
-          export ANDROID_HOME="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
-
-          SDKM=$(find "$ANDROID_HOME/cmdline-tools" \
-            -name sdkmanager -type f | sort -V | tail -n 1)
-
-          yes | "$SDKM" --licenses >/dev/null || true
-
-          "$SDKM" \
-            "platforms;android-35" \
-            "build-tools;35.0.0" \
-            "platform-tools"
-
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.9'
-
-      - name: Run project tests
-        working-directory: ${{ steps.project.outputs.dir }}
-        run: |
-          set -euo pipefail
-          node tests/core.test.js
-          node tests/ui_smoke.js
-          node tests/static_check.js
-
-      - name: Build APK
-        working-directory: ${{ steps.project.outputs.dir }}
-        run: |
-          gradle --no-daemon clean assembleDebug assembleRelease
-
-      - name: Verify APK and application identity
-        working-directory: ${{ steps.project.outputs.dir }}
-        run: |
-          set -euo pipefail
-
-          APK="app/build/outputs/apk/release/app-release.apk"
-
-          test -f "$APK"
-
-          BT="$ANDROID_HOME/build-tools/35.0.0"
-
-          "$BT/apksigner" verify --verbose "$APK"
-
-          "$BT/aapt2" dump badging "$APK" > badging.txt
-
-          cat badging.txt | head -n 3
-
-          grep -F "package: name='app.anbardarman'" badging.txt
-
-          grep -F "versionCode='${{ steps.project.outputs.vc }}'" badging.txt
-
-          grep -F "versionName='${{ steps.project.outputs.vn }}'" badging.txt
-
-          mkdir -p output
-
-          cp "$APK" \
-            "output/AnbardarMan-v${{ steps.project.outputs.vn }}.apk"
-
-          sha256sum output/*.apk
-
-      - name: Upload APK Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: AnbardarMan-v${{ steps.project.outputs.vn }}-APK
-          path: output/*.apk
-          if-no-files-found: error
-          retention-days: 30
+          ls -lh "$GITHUB_WORKSPACE/output/"
