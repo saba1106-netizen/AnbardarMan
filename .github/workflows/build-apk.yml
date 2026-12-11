@@ -1,104 +1,39 @@
 
-name: Build APK From Latest ZIP
-
-on:
-  push:
-    branches:
-      - main
-      - master
-    paths:
-      - '*.zip'
-      - '.github/workflows/build-apk.yml'
-  workflow_dispatch:
-
-permissions:
-  contents: read
-
-jobs:
-  build:
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Download repository
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - name: Find latest uploaded ZIP
-        id: locate
+      - name: Find Android project
+        id: project
         shell: bash
         run: |
           set -euo pipefail
 
-          ZIP=$(git log -1 --diff-filter=A \
-            --name-only --format="" -- '*.zip' | head -n 1)
+          echo "=== Extracted ZIP structure ==="
+          find _build -maxdepth 5 -type f | head -n 200
 
-          if [ -z "$ZIP" ]; then
-            echo "No ZIP file found."
-            exit 1
-          fi
-
-          echo "Selected ZIP: $ZIP"
-          echo "zip=$ZIP" >> "$GITHUB_OUTPUT"
-
-          rm -rf _build
-          mkdir _build
-          unzip -q "$ZIP" -d _build
-
-      - name: Find Android project
-        id: project
-        run: |
-          set -euo pipefail
-
-          GRADLE=$(find _build -name settings.gradle.kts \
-            -o -name settings.gradle | head -n 1)
+          GRADLE=$(find _build -type f \
+            \( -name settings.gradle.kts -o -name settings.gradle \) \
+            | head -n 1)
 
           if [ -z "$GRADLE" ]; then
-            echo "Android Gradle project not found."
-            exit 1
+            echo "Searching for Android app module..."
+
+            APP=$(find _build -type f \
+              \( -name build.gradle -o -name build.gradle.kts \) \
+              | while read f; do
+                  if grep -q 'com.android.application' "$f"; then
+                    echo "$f"
+                    break
+                  fi
+                done | head -n 1)
+
+            if [ -z "$APP" ]; then
+              echo "::error::No Android Gradle project found in ZIP"
+              exit 1
+            fi
+
+            DIR=$(dirname "$APP")
+            echo "Standalone Android module: $DIR"
+          else
+            DIR=$(dirname "$GRADLE")
+            echo "Gradle project found: $DIR"
           fi
 
-          DIR=$(dirname "$GRADLE")
           echo "dir=$DIR" >> "$GITHUB_OUTPUT"
-
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-
-      - uses: android-actions/setup-android@v4
-
-      - name: Install Android SDK
-        run: |
-          yes | sdkmanager --licenses || true
-          sdkmanager "platforms;android-35" \
-            "build-tools;35.0.0" "platform-tools"
-
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.9'
-
-      - name: Build APK
-        working-directory: ${{ steps.project.outputs.dir }}
-        run: gradle assembleDebug --no-daemon
-
-      - name: Prepare APK
-        run: |
-          set -euo pipefail
-
-          APK="${{ steps.project.outputs.dir }}/app/build/outputs/apk/debug/app-debug.apk"
-
-          test -f "$APK"
-
-          mkdir -p output
-          cp "$APK" output/Latest-APK.apk
-
-          sha256sum output/Latest-APK.apk
-
-      - name: Upload APK Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: Latest-APK
-          path: output/Latest-APK.apk
-          if-no-files-found: error
-          retention-days: 30
