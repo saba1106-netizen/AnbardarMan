@@ -1,18 +1,17 @@
-name: Build AnbardarMan From Latest ZIP
+name: Build AnbardarMan APK from latest ZIP
 
+# هر بار فایل ZIP جدیدی (با هر اسمی) به مخزن اضافه یا جایگزین شود، خودکار ساخته می‌شود.
 on:
-  push:
-    paths:
-      - '**.zip'
-      - '.github/workflows/build-apk.yml'
   workflow_dispatch:
+  push:
+    branches: [main, master]
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
-
-concurrency:
-  group: anbardar-latest-zip-${{ github.ref }}
-  cancel-in-progress: true
 
 jobs:
   build:
@@ -20,48 +19,53 @@ jobs:
     timeout-minutes: 40
 
     steps:
-      - name: Checkout repository
+      - name: Checkout (full history)
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      - name: Find most recently changed ZIP
-        id: latest
-        shell: bash
+      - name: Pick newest ZIP and unpack it
+        id: src
         run: |
-          set -euo pipefail
-          ZIP="$(git log -1 --diff-filter=AM --format= --name-only -- '*.zip' | sed '/^$/d' | head -n 1)"
-          if [ -z "$ZIP" ] || [ ! -f "$ZIP" ]; then
-            echo "::error::No ZIP file found in the repository history."
-            exit 1
-          fi
-          echo "Using ZIP: $ZIP"
-          echo "zip=$ZIP" >> "$GITHUB_OUTPUT"
+          set -e
+          mkdir -p "$RUNNER_TEMP/tools"
+          cat > "$RUNNER_TEMP/tools/pick.py" <<'PY'
+          import subprocess,sys,os,zipfile,shutil
+          files=subprocess.run(['git','ls-files','-z','--','*.zip','*.ZIP'],capture_output=True).stdout.decode().split('\0')
+          files=[f for f in files if f]
+          if not files:
+              print('.');sys.exit(0)
+          def ct(f): return int(subprocess.run(['git','log','-1','--format=%ct','--',f],capture_output=True,text=True).stdout.strip() or 0)
+          best=max(files,key=lambda f:(ct(f),f))
+          print('Using ZIP:',best,file=sys.stderr)
+          out=os.path.join(os.environ['RUNNER_TEMP'],'src')
+          shutil.rmtree(out,ignore_errors=True);os.makedirs(out)
+          with zipfile.ZipFile(best) as z:
+              for i in z.infolist():
+                  n=i.filename
+                  if i.flag_bits&0x800==0:
+                      try:n=i.filename.encode('cp437').decode('utf-8')
+                      except Exception:pass
+                  if n.startswith('/') or '..' in n.split('/') or '__MACOSX' in n:continue
+                  t=os.path.join(out,n)
+                  if n.endswith('/'):os.makedirs(t,exist_ok=True);continue
+                  os.makedirs(os.path.dirname(t),exist_ok=True)
+                  with z.open(i) as s,open(t,'wb') as d:shutil.copyfileobj(s,d)
+          roots=[r for r,ds,fs in os.walk(out) if 'settings.gradle.kts' in fs or 'settings.gradle' in fs]
+          if not roots:
+              print('ERROR: no settings.gradle(.kts) found inside the ZIP',file=sys.stderr);sys.exit(1)
+          print(min(roots,key=len))
+          PY
+          DIR=$(python3 "$RUNNER_TEMP/tools/pick.py")
+          echo "dir=$DIR" >> "$GITHUB_OUTPUT"
+          echo "Project dir: $DIR"
+          ls "$DIR"
 
-      - name: Extract ZIP and locate Android project
-        id: project
-        shell: bash
+      - name: Verify app files
+        working-directory: ${{ steps.src.outputs.dir }}
         run: |
-          set -euo pipefail
-          mkdir -p "$GITHUB_WORKSPACE/source" "$GITHUB_WORKSPACE/output"
-          unzip -q "${{ steps.latest.outputs.zip }}" -d "$GITHUB_WORKSPACE/source"
-          SETTINGS="$(find "$GITHUB_WORKSPACE/source" -type f \( -name settings.gradle -o -name settings.gradle.kts \) -print -quit)"
-          if [ -z "$SETTINGS" ]; then
-            echo "::error::The selected ZIP does not contain an Android Gradle source project."
-            find "$GITHUB_WORKSPACE/source" -maxdepth 4 -type f | head -100
-            exit 1
-          fi
-          PROJECT_DIR="$(dirname "$SETTINGS")"
-          if [ ! -f "$PROJECT_DIR/app/build.gradle" ] && [ ! -f "$PROJECT_DIR/app/build.gradle.kts" ]; then
-            echo "::error::The Android project was found, but app/build.gradle(.kts) is missing."
-            exit 1
-          fi
-          if [ ! -f "$PROJECT_DIR/app/src/main/assets/index.html" ]; then
-            echo "::error::Expected app/src/main/assets/index.html was not found."
-            exit 1
-          fi
-          echo "Project root: $PROJECT_DIR"
-          echo "dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
+          test -f app/src/main/assets/index.html
+          grep -m2 -E "versionCode|versionName" app/build.gradle.kts
 
       - name: Set up Java 17
         uses: actions/setup-java@v4
@@ -69,56 +73,39 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Prepare preinstalled Android SDK and accept licenses
+      - name: Prepare Android SDK (preinstalled on runner)
         shell: bash
         run: |
-          set -euo pipefail
+          set -eu
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-          if [ ! -d "$SDK_ROOT" ]; then
-            echo "::error::Android SDK directory not found: $SDK_ROOT"
-            exit 1
-          fi
+          [ -d "$SDK_ROOT" ] || { echo "::error::Android SDK not found: $SDK_ROOT"; exit 1; }
           echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
-          SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager -print 2>/dev/null | sort -V | tail -n 1)"
-          if [ -z "$SDKMANAGER" ]; then
-            SDKMANAGER="$(command -v sdkmanager || true)"
-          fi
-          if [ -z "$SDKMANAGER" ]; then
-            echo "::error::sdkmanager was not found in the preinstalled Android SDK."
-            exit 1
-          fi
-          echo "Using sdkmanager: $SDKMANAGER"
-          yes | "$SDKMANAGER" --licenses >/dev/null
+          SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager 2>/dev/null | sort -V | tail -n 1)"
+          [ -n "$SDKMANAGER" ] || SDKMANAGER="$(command -v sdkmanager || true)"
+          [ -n "$SDKMANAGER" ] || { echo "::error::sdkmanager not found"; exit 1; }
+          # بدون pipefail: yes بعد از پایان sdkmanager با Broken pipe می‌میرد و نباید باعث شکست شود
+          set +o pipefail
+          yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+          set -o pipefail
           "$SDKMANAGER" --install "platform-tools" "platforms;android-35" "build-tools;35.0.0"
 
-      - name: Set up Gradle 8.9
+      - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
 
-      - name: Verify source theme and build APK
-        working-directory: ${{ steps.project.outputs.dir }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          echo "Checking theme in ZIP source:"
-          grep -n -m 1 'id="theme"' app/src/main/assets/index.html
-          gradle --no-daemon --stacktrace clean assembleDebug
-          APK="app/build/outputs/apk/debug/app-debug.apk"
-          if [ ! -f "$APK" ]; then
-            echo "::error::Build completed but expected APK was not generated: $APK"
-            find app/build/outputs -type f -name '*.apk' -print || true
-            exit 1
-          fi
-          cp "$APK" "$GITHUB_WORKSPACE/output/AnbardarMan.apk"
-          sha256sum "$GITHUB_WORKSPACE/output/AnbardarMan.apk"
-          ls -lh "$GITHUB_WORKSPACE/output/AnbardarMan.apk"
+      - name: Build debug APK (clean)
+        working-directory: ${{ steps.src.outputs.dir }}
+        run: gradle --no-daemon --stacktrace clean assembleDebug
 
-      - name: Upload APK artifact
+      - name: Collect APK
+        run: cp "${{ steps.src.outputs.dir }}/app/build/outputs/apk/debug/app-debug.apk" "AnbardarMan-${{ github.run_number }}.apk"
+
+      - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: AnbardarMan-Updated-APK
-          path: output/AnbardarMan.apk
+          name: AnbardarMan-apk-build-${{ github.run_number }}
+          path: AnbardarMan-${{ github.run_number }}.apk
           if-no-files-found: error
           retention-days: 30
