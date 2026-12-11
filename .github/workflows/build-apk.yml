@@ -1,105 +1,4 @@
 
-name: Build AnbardarMan From Latest ZIP
-
-on:
-  push:
-    paths:
-      - '**.zip'
-      - '.github/workflows/build-apk.yml'
-  workflow_dispatch:
-
-permissions:
-  contents: read
-
-jobs:
-  build:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - name: Find latest ZIP
-        id: latest
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          ZIP=$(git log -1 --format= --name-only \
-            --diff-filter=AM HEAD -- '*.zip' \
-            | grep -iE '\.zip$' \
-            | head -n 1 || true)
-
-          if [ -z "${ZIP:-}" ] || [ ! -f "$ZIP" ]; then
-            ZIP=$(git ls-files -i --exclude-standard -- '*.zip' | head -n 1 || true)
-          fi
-
-          if [ -z "${ZIP:-}" ] || [ ! -f "$ZIP" ]; then
-            ZIP=$(find . -type f -iname '*.zip' \
-              -not -path './.git/*' \
-              -printf '%T@ %p\n' \
-              | sort -nr | head -n 1 | cut -d' ' -f2- || true)
-          fi
-
-          if [ -z "${ZIP:-}" ] || [ ! -f "$ZIP" ]; then
-            echo "::error::No ZIP file found in repository"
-            exit 1
-          fi
-
-          echo "Selected ZIP: $ZIP"
-          echo "zip=$ZIP" >> "$GITHUB_OUTPUT"
-
-      - name: Extract ZIP
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p extracted output
-          unzip -q "${{ steps.latest.outputs.zip }}" -d extracted
-          echo "Extracted files:"
-          find extracted -maxdepth 5 -type f | head -200
-
-      - name: Detect project type
-        id: project
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          SETTINGS=$(find extracted -type f \( \
-            -name settings.gradle -o \
-            -name settings.gradle.kts \
-            \) | head -n 1 || true)
-
-          if [ -n "$SETTINGS" ]; then
-            echo "type=source" >> "$GITHUB_OUTPUT"
-            echo "dir=$(dirname "$SETTINGS")" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          APK=$(find extracted -type f -iname '*.apk' | head -n 1 || true)
-
-          if [ -n "$APK" ]; then
-            echo "type=apk" >> "$GITHUB_OUTPUT"
-            echo "apk=$APK" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          echo "::error::ZIP contains neither Android source nor APK"
-          exit 1
-
-      - name: Set up Java
-        if: steps.project.outputs.type == 'source'
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-
-      - name: Set up Gradle
-        if: steps.project.outputs.type == 'source'
-        uses: gradle/actions/setup-gradle@v4
-
       - name: Build APK
         if: steps.project.outputs.type == 'source'
         working-directory: ${{ steps.project.outputs.dir }}
@@ -107,12 +6,20 @@ jobs:
         run: |
           set -euo pipefail
 
+          GRADLE_VERSION="8.9"
+
           if [ -f ./gradlew ]; then
             chmod +x ./gradlew
             ./gradlew --no-daemon assembleDebug
           else
-            echo "::error::Gradle wrapper not found. Please include gradlew in the Android project ZIP."
-            exit 1
+            echo "Gradle wrapper not found. Installing Gradle ${GRADLE_VERSION}"
+
+            curl -fsSL "https://services.gradle.org/distributions/gradle-${GRADLE_VERSION}-bin.zip" -o /tmp/gradle.zip
+
+            unzip -q /tmp/gradle.zip -d /opt
+            export PATH="/opt/gradle-${GRADLE_VERSION}/bin:$PATH"
+
+            gradle --no-daemon assembleDebug
           fi
 
           APK=$(find . -type f -path '*/build/outputs/apk/debug/*.apk' | head -n 1 || true)
@@ -127,18 +34,3 @@ jobs:
           fi
 
           cp "$APK" "$GITHUB_WORKSPACE/output/AnbardarMan.apk"
-
-      - name: Copy prebuilt APK
-        if: steps.project.outputs.type == 'apk'
-        shell: bash
-        run: |
-          set -euo pipefail
-          cp "${{ steps.project.outputs.apk }}" output/AnbardarMan.apk
-
-      - name: Upload APK artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: AnbardarMan-APK
-          path: output/AnbardarMan.apk
-          if-no-files-found: error
-          retention-days: 30
